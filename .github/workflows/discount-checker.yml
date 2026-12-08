@@ -323,6 +323,7 @@ jobs:
         continue-on-error: true
 
       - name: Check Blinkit iPhone 15/16/17 stock (560035)
+        if: false  # disabled per user request
         env:
           SENDER_EMAIL: ${{ secrets.SENDER_EMAIL }}
           RECEIVER_EMAIL: ${{ secrets.RECEIVER_EMAIL }}
