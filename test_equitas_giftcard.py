@@ -2,13 +2,21 @@ import base64
 import hashlib
 import hmac
 import json
+import ssl
 import tempfile
+import threading
 import unittest
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+import requests
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.x509.oid import NameOID
 
 import check_discount
 import check_equitas_giftcard as monitor
@@ -26,6 +34,82 @@ def product(denominations):
 
 
 class EquitasApiTests(unittest.TestCase):
+    def test_tls_completes_missing_chain_but_still_checks_hostname_and_root(self):
+        now = datetime.now(timezone.utc)
+        keys = [rsa.generate_private_key(public_exponent=65537, key_size=2048)
+                for _ in range(3)]
+        names = [x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])
+                 for name in ("Test root", "Test intermediate", "localhost")]
+        certs = []
+        for index in range(3):
+            issuer = max(0, index - 1)
+            builder = (
+                x509.CertificateBuilder().subject_name(names[index])
+                .issuer_name(names[issuer]).public_key(keys[index].public_key())
+                .serial_number(x509.random_serial_number())
+                .not_valid_before(now - timedelta(days=1))
+                .not_valid_after(now + timedelta(days=1))
+                .add_extension(x509.BasicConstraints(ca=index < 2, path_length=None),
+                               critical=True)
+            )
+            if index == 2:
+                builder = builder.add_extension(
+                    x509.SubjectAlternativeName([x509.DNSName("localhost")]), critical=False,
+                )
+            certs.append(builder.sign(keys[issuer], hashes.SHA256()))
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        with tempfile.TemporaryDirectory() as directory:
+            paths = [Path(directory) / f"{index}.pem" for index in range(3)]
+            for path, cert in zip(paths, certs):
+                path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+            key_file = Path(directory) / "key.pem"
+            key_file.write_bytes(keys[2].private_bytes(
+                serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                serialization.NoEncryption(),
+            ))
+            server = HTTPServer(("127.0.0.1", 0), Handler)
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            # Like Equitas, serve only the leaf, not the intermediate.
+            context.load_cert_chain(paths[2], key_file)
+            server.socket = context.wrap_socket(server.socket, server_side=True)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                url = f"https://localhost:{server.server_port}/"
+                with requests.Session() as session:
+                    session.trust_env = False
+                    session.verify = str(paths[0])
+                    with self.assertRaises(requests.exceptions.SSLError):
+                        session.get(url, timeout=5)
+                    with patch.object(monitor, "INTERMEDIATE_CERT_FILE", paths[1]), \
+                            patch.object(monitor.requests.certs, "where", return_value=str(paths[0])):
+                        adapter = monitor.EquitasTLSAdapter()
+                    session.mount("https://", adapter)
+                    self.assertEqual(session.get(url, timeout=5).status_code, 200)
+                    with self.assertRaises(requests.exceptions.SSLError):
+                        session.get(url.replace("localhost", "127.0.0.1"), timeout=5)
+                    proxy = adapter.proxy_manager_for("http://localhost:8080")
+                    self.assertIs(proxy.connection_pool_kw["ssl_context"], adapter.ssl_context)
+                    adapter.ssl_context = ssl.create_default_context()
+                    adapter.ssl_context.load_verify_locations(cafile=str(paths[1]))
+                    adapter.ssl_context.verify_flags &= ~ssl.VERIFY_X509_PARTIAL_CHAIN
+                    adapter.init_poolmanager(1, 1)
+                    session.verify = str(paths[1])
+                    with self.assertRaises(requests.exceptions.SSLError):
+                        session.get(url, timeout=5)
+            finally:
+                server.shutdown()
+                thread.join()
+                server.server_close()
+
     def test_reads_public_constants_from_rotated_string_table_without_execution(self):
         source = (
             "function table(){const values=['encrypted','unused','equitas','program'];}"

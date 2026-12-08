@@ -89,6 +89,7 @@ jobs:
         continue-on-error: true
 
       - name: Check BitValve P2P offers
+        if: false  # disabled per user request
         env:
           SENDER_EMAIL: ${{ secrets.SENDER_EMAIL }}
           RECEIVER_EMAIL: ${{ secrets.RECEIVER_EMAIL }}
@@ -100,6 +101,7 @@ jobs:
         continue-on-error: true
 
       - name: Check Equitas Amazon Pay Rs.5000/10000 voucher stock
+        if: false  # disabled per user request
         env:
           SENDER_EMAIL: ${{ secrets.SENDER_EMAIL }}
           RECEIVER_EMAIL: ${{ secrets.RECEIVER_EMAIL }}
@@ -388,14 +390,14 @@ jobs:
           python check_bigbasket_iphone.py
         continue-on-error: true
 
-      - name: Check Croma iPhone 15/16/17 stock (560035, 560048)
-        if: false  # disabled per user request
+      - name: Check Croma PlayStation 5 Digital Edition stock (560035, 560048)
         env:
           SENDER_EMAIL: ${{ secrets.SENDER_EMAIL }}
           RECEIVER_EMAIL: ${{ secrets.RECEIVER_EMAIL }}
           EMAIL_PASSWORD: ${{ secrets.EMAIL_PASSWORD }}
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
           CROMA_PINCODE: "560035,560048"
+          CROMA_PRODUCTS: "326340"  # PlayStation only; iPhone monitoring stays disabled.
           CROMA_MODELS: "16,17"
           # Empty = no model-wide discount gate; other SKU-specific gates still apply.
           CROMA_DISCOUNT_MODELS: ""

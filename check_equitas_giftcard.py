@@ -9,9 +9,11 @@ import json
 import os
 import re
 import smtplib
+import ssl
 import sys
 import time
 from email.mime.text import MIMEText
+from pathlib import Path
 from urllib.parse import quote, urljoin, urlparse
 
 import requests
@@ -27,6 +29,23 @@ PRODUCT_URL = f"{ORIGIN}/gift-voucher/product/{PRODUCT_ID}"
 TARGET_DENOMINATIONS = (5000, 10000)
 PUBLIC_CONFIG_FILE = STATE_DIR / "equitas_public_client.json"
 USER_AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/131.0.0.0 Safari/537.36"
+INTERMEDIATE_CERT_FILE = Path(__file__).parent / "certs/globalsign-gcc-r46-ev-tls-ca-2025.pem"
+
+
+class EquitasTLSAdapter(requests.adapters.HTTPAdapter):
+    def __init__(self):
+        self.ssl_context = ssl.create_default_context(cafile=requests.certs.where())
+        # Equitas omits this intermediate; still require a chain to a trusted root.
+        # Source: https://secure.globalsign.com/cacert/gsgccr46evtlsca2025.crt
+        self.ssl_context.load_verify_locations(cafile=str(INTERMEDIATE_CERT_FILE))
+        self.ssl_context.verify_flags &= ~ssl.VERIFY_X509_PARTIAL_CHAIN
+        super().__init__()
+
+    def init_poolmanager(self, *args, **kwargs):
+        super().init_poolmanager(*args, ssl_context=self.ssl_context, **kwargs)
+
+    def proxy_manager_for(self, proxy, **kwargs):
+        return super().proxy_manager_for(proxy, ssl_context=self.ssl_context, **kwargs)
 
 
 def extract_public_config(source):
@@ -73,6 +92,7 @@ def decode_config_value(value, program_id):
 class EquitasClient:
     def __init__(self, session):
         self.session = session
+        self.session.mount(ORIGIN + "/", EquitasTLSAdapter())
         self.session.headers.update({
             "User-Agent": USER_AGENT,
             "Origin": ORIGIN,

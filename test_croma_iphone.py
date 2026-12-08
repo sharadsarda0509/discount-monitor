@@ -1,5 +1,5 @@
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import check_croma_iphone as monitor
 
@@ -78,6 +78,66 @@ class CromaPriceGateTests(unittest.TestCase):
                     else:
                         send.assert_not_called()
                         record.assert_not_called()
+
+
+class CromaPlayStationTests(unittest.TestCase):
+    def test_explicit_playstation_survives_handset_filter_without_relaxing_iphone_filter(self):
+        with patch.object(monitor, "_price", return_value={"price": 64990, "mrp": 64990}), \
+                patch.dict(monitor.os.environ, {"CROMA_PRODUCTS": "326340"}):
+            self.assertEqual(monitor._skus(), ["326340"])
+            product = monitor.fetch_product("326340")
+            self.assertIsNotNone(product)
+            self.assertIn("PlayStation 5", product["name"])
+            self.assertTrue(product["url"].endswith("/p/326340"))
+            self.assertTrue(monitor._passes_gate(product))
+            with patch.object(monitor, "_essential_name", return_value="iPhone 17 Pro 256GB"):
+                self.assertIsNone(monitor.fetch_product("unknown"))
+        with patch.dict(monitor.os.environ, {"CROMA_PRODUCTS": ""}):
+            self.assertNotIn("326340", monitor._skus())
+
+    def test_playstation_requires_confirmed_stock_and_uses_its_own_cooldown(self):
+        fulfillment = {"method": "Home delivery", "node": "A1", "pincode": "560035"}
+        for stock, expected in [
+            ([[], []], False),
+            ([[fulfillment], []], False),
+            ([[fulfillment], [fulfillment]], True),
+        ]:
+            with self.subTest(stock=stock), \
+                    patch.dict(monitor.os.environ, {"CROMA_PRODUCTS": "326340"}), \
+                    patch.object(monitor, "_price", return_value={"price": 64990, "mrp": 64990}), \
+                    patch.object(monitor, "PINCODES", ["560035"]), \
+                    patch.object(monitor, "CONFIRM_DELAY_SECONDS", 20), \
+                    patch.object(monitor, "_stock_at", side_effect=stock), \
+                    patch.object(monitor.time, "sleep"), \
+                    patch.object(monitor, "should_send_alert", return_value=True) as due, \
+                    patch.object(monitor, "send_alert", return_value=True) as send, \
+                    patch.object(monitor, "record_alert") as record:
+                self.assertEqual(monitor.check_croma_iphone(), expected)
+                if expected:
+                    due.assert_called_once_with("croma_playstation")
+                    record.assert_called_once_with("croma_playstation")
+                    self.assertEqual(send.call_args.args[0][0]["sku"], "326340")
+                else:
+                    send.assert_not_called()
+                    record.assert_not_called()
+
+    def test_playstation_notification_is_not_labelled_as_iphone(self):
+        product = {
+            "sku": "326340", "name": monitor._PRODUCTS["326340"]["name"],
+            "url": monitor.PRODUCT_BASE_URL + monitor._PRODUCTS["326340"]["path"],
+            "price": 64990, "mrp": 64990, "fulfillments": [],
+        }
+        with patch.object(monitor, "NTFY_TOPIC", "test-topic"), \
+                patch.object(monitor, "_post", return_value=Mock()) as post, \
+                patch.dict(monitor.os.environ, {
+                    "SENDER_EMAIL": "", "RECEIVER_EMAIL": "", "EMAIL_PASSWORD": "",
+                }):
+            self.assertTrue(monitor.send_alert([product]))
+        notification = post.call_args.kwargs
+        self.assertIn("PlayStation 5", notification["headers"]["Title"])
+        self.assertEqual(notification["headers"]["Click"], product["url"])
+        self.assertNotIn("iPhone", notification["data"].decode())
+        self.assertIn(product["url"], notification["data"].decode())
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Croma -- iPhone 15 / 16 / 17 base handset monitor (pincode-serviceable).
+Croma -- iPhone 15 / 16 / 17 and PlayStation 5 stock monitor (pincode-serviceable).
 
 Croma (Tata) runs on a SAP-Commerce backend fronted by api.croma.com. Its search
 / product-listing APIs (/product/, /searchservices/) sit behind Akamai Bot Manager
@@ -35,6 +35,7 @@ returns only a price, no name/URL, so those are carried in the seed. Override th
 whole set via CROMA_PRODUCTS (comma-separated SKUs); seeded SKUs keep their name,
 env-only SKUs fall back to an essentialcombo name lookup. The _is_handset name
 filter keeps this to base models only (no Pro / Plus / Air / mini / e).
+The explicitly seeded PlayStation 5 is also supported via CROMA_PRODUCTS=326340.
 
 Alert condition: a watched base iPhone is serviceable (in stock) at the pincode via
 any fulfillment type. By default no discount is required -- every watched model alerts
@@ -112,6 +113,7 @@ DISCOUNT_SKUS = {
 }
 IPHONE17_NEW_PRICE_SKUS = {"324530", "324462", "324465", "324468"}
 IPHONE17_NEW_PRICE_LIMIT = 90000
+PLAYSTATION_SKU = "326340"
 
 # Watched products: SKU -> {name, path}. Seeded with the base iPhone 15/16/17 colours
 # Croma lists today; search is Akamai-gated so SKUs can't be discovered headlessly, and
@@ -140,6 +142,10 @@ _PRODUCTS: Dict[str, Dict[str, str]] = {
     "324462": {"name": "Apple iPhone 17 (256GB, Mist Blue, new price SKU)", "path": "/apple-iphone-17-256gb-mist-blue-/p/324462"},
     "324465": {"name": "Apple iPhone 17 (256GB, Lavender, new price SKU)", "path": "/apple-iphone-17-256gb-lavender-/p/324465"},
     "324468": {"name": "Apple iPhone 17 (256GB, Sage, new price SKU)", "path": "/apple-iphone-17-256gb-sage-/p/324468"},
+    PLAYSTATION_SKU: {
+        "name": "Sony PlayStation 5 (825GB SSD, Digital Edition Slim, White)",
+        "path": "/sony-playstation-5-825gb-ssd-digital-edition-slim-gaming-console-white-/p/326340",
+    },
 }
 
 BASE = "https://api.croma.com"
@@ -274,7 +280,7 @@ def _skus() -> List[str]:
     raw = os.environ.get("CROMA_PRODUCTS", "").strip()
     if raw:
         return [s.strip() for s in raw.split(",") if s.strip()]
-    return list(_PRODUCTS)
+    return [sku for sku in _PRODUCTS if sku != PLAYSTATION_SKU]
 
 
 # Ship-node -> "Store name, City" resolver. The inventory API returns the fulfilling
@@ -353,7 +359,7 @@ def _essential_name(sku: str) -> Optional[str]:
 def fetch_product(sku: str) -> Optional[Dict[str, Any]]:
     """Live price via pricing-services; name/URL from the seed map (essentialcombo name
     fallback for env-only SKUs). Returns None if the SKU has no live price or isn't a
-    watched base handset."""
+    watched base handset or the explicitly seeded PlayStation."""
     price = _price(sku, PINCODES[0])
     if price is None:
         print(f"[{get_ist_now()}] {sku}: no live price (delisted?) -- skipping")
@@ -363,7 +369,7 @@ def fetch_product(sku: str) -> Optional[Dict[str, Any]]:
     # Apply the base-handset / model filter only when we have a real name (seed or
     # essentialcombo). An env-only SKU with no resolvable name is trusted as seeded.
     if name:
-        if not _is_handset(name):
+        if sku != PLAYSTATION_SKU and not _is_handset(name):
             print(f"[{get_ist_now()}] {name!r} is not a watched base handset -- skipping")
             return None
     else:
@@ -501,14 +507,19 @@ def _stock_lines(matches: List[Dict[str, Any]]) -> List[str]:
 
 def send_alert(matches: List[Dict[str, Any]]) -> bool:
     pins = "/".join(PINCODES)
-    models = models_summary(m["name"] for m in matches)
+    phones = [m for m in matches if m["sku"] != PLAYSTATION_SKU]
+    labels = [models_summary(m["name"] for m in phones)] if phones else []
+    if any(m["sku"] == PLAYSTATION_SKU for m in matches):
+        labels.append("PlayStation 5")
+    models = " + ".join(labels)
     subject = f"Croma: {models} in stock @ {pins} -- {len(matches)} variant(s)"
     title = f"{models} in stock at Croma ({len(matches)})"
     click_url = matches[0]["url"] if matches else SEARCH_URL
+    shop_url = SEARCH_URL if phones else click_url
     body = "\n".join(
-        [f"iPhone in stock / serviceable at {pins} on Croma:", ""]
+        [f"{models} in stock / serviceable at {pins} on Croma:", ""]
         + _stock_lines(matches)
-        + ["", f"Shop: {SEARCH_URL}"]
+        + ["", f"Shop: {shop_url}"]
     )
     ntfy_ok = email_ok = False
 
@@ -517,7 +528,8 @@ def send_alert(matches: List[Dict[str, Any]]) -> bool:
             _post(
                 f"https://ntfy.sh/{NTFY_TOPIC}",
                 data=body.encode("utf-8"),
-                headers={"Title": title, "Priority": "high", "Tags": "iphone,croma",
+                headers={"Title": title, "Priority": "high",
+                         "Tags": "iphone,croma" if phones else "video_game,croma",
                          "Click": click_url},
                 timeout=15,
             ).raise_for_status()
@@ -554,7 +566,7 @@ def send_alert(matches: List[Dict[str, Any]]) -> bool:
 
 def check_croma_iphone():
     print("=" * 60)
-    print(f"Croma iPhone monitor -- {get_ist_now()}")
+    print(f"Croma stock monitor -- {get_ist_now()}")
     print(f"Pincodes: {', '.join(PINCODES)}   Models: {', '.join(MODELS)}   SKUs: {len(_skus())}")
     print("=" * 60)
 
@@ -585,17 +597,18 @@ def check_croma_iphone():
         matches.append(info)
 
     if not matches:
-        print(f"[{get_ist_now()}] No watched iPhone in stock meeting alert criteria "
+        print(f"[{get_ist_now()}] No watched product in stock meeting alert criteria "
               f"at {', '.join(PINCODES)} on Croma.")
         return False
 
     print(f"[{get_ist_now()}] IN STOCK: {[m['name'] for m in matches]}")
-    if not should_send_alert("croma_iphone"):
+    alert_type = "croma_playstation" if all(m["sku"] == PLAYSTATION_SKU for m in matches) else "croma_iphone"
+    if not should_send_alert(alert_type):
         return False
 
     ok = send_alert(matches)
     if ok:
-        record_alert("croma_iphone")
+        record_alert(alert_type)
     return ok
 
 
