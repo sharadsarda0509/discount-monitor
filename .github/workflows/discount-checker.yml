@@ -17,26 +17,11 @@ jobs:
   check-discount:
     runs-on: ubuntu-latest
 
-    # Bright Data Scraping Browser endpoints, set once for the whole job so every monitor
-    # that needs them inherits the pool. Adding another endpoint later is a one-line change
-    # here (plus the matching GitHub secret) -- no per-step edits. Only the monitors that
-    # import brightdata_browser use them; the rest harmlessly ignore these vars.
+    # Scrapfly keys are shared by the browser-backed monitors and BigBasket.
+    # Amazon uses Jina Reader instead, without consuming Scrapfly credits.
     env:
-      BRIGHTDATA_BROWSER_WSS: ${{ secrets.BRIGHTDATA_BROWSER_WSS }}
-      BRIGHTDATA_BROWSER_WSS_2: ${{ secrets.BRIGHTDATA_BROWSER_WSS_2 }}
-      BRIGHTDATA_BROWSER_WSS_3: ${{ secrets.BRIGHTDATA_BROWSER_WSS_3 }}
-      BRIGHTDATA_BROWSER_WSS_4: ${{ secrets.BRIGHTDATA_BROWSER_WSS_4 }}
-      BRIGHTDATA_BROWSER_WSS_5: ${{ secrets.BRIGHTDATA_BROWSER_WSS_5 }}
-      BRIGHTDATA_BROWSER_WSS_6: ${{ secrets.BRIGHTDATA_BROWSER_WSS_6 }}
-      BRIGHTDATA_BROWSER_WSS_7: ${{ secrets.BRIGHTDATA_BROWSER_WSS_7 }}
-      BRIGHTDATA_BROWSER_WSS_8: ${{ secrets.BRIGHTDATA_BROWSER_WSS_8 }}
-      BRIGHTDATA_BROWSER_WSS_9: ${{ secrets.BRIGHTDATA_BROWSER_WSS_9 }}
-      BRIGHTDATA_BROWSER_WSS_10: ${{ secrets.BRIGHTDATA_BROWSER_WSS_10 }}
-      BRIGHTDATA_BROWSER_WSS_11: ${{ secrets.BRIGHTDATA_BROWSER_WSS_11 }}
-      # Scrapfly keys (BigBasket -> beats Akamai via asp). Cycled like the BD pool: each
-      # free account is ~1,000 credits/mo; scrapfly_reader auto-discovers SCRAPFLY_KEY[_N]
-      # and rotates them. Unset secrets are empty and ignored. Add more slots as you create
-      # accounts. ~25 credits/call, so the BigBasket step throttles hard (see below).
+      # scrapfly_reader auto-discovers and rotates SCRAPFLY_KEY[_N].
+      # Unset secrets are empty and ignored; each browser scan consumes credits.
       SCRAPFLY_KEY: ${{ secrets.SCRAPFLY_KEY }}
       SCRAPFLY_KEY_2: ${{ secrets.SCRAPFLY_KEY_2 }}
       SCRAPFLY_KEY_3: ${{ secrets.SCRAPFLY_KEY_3 }}
@@ -120,19 +105,16 @@ jobs:
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
           # Amazon physical gift card: 24h cool-off. Once a discount is found it also skips
           # scanning entirely for 24h (AMAZON_FOUND_COOLDOWN_HOURS) -- no repeat alerts, no
-          # Bright Data credits spent re-checking the same live deal.
+          # proxy credits spent re-checking the same live deal.
           ALERT_COOLDOWN_HOURS: "6"
           AMAZON_FOUND_COOLDOWN_HOURS: "6"
           AMAZON_MIN_DISCOUNT: "2.0"
-          # Amazon CAPTCHAs the datacenter IP, so on CI this runs through the Scraping
-          # Browser (residential): it discovers the current gift-card ASINs from the deals
-          # listing (festival ASINs rotate, so a static seed list goes stale), then verifies
-          # each via its product page.
+          # Discover current gift-card ASINs from the deals listing via Jina,
+          # then verify each product page; festival ASINs rotate.
           AMAZON_GC_MAX: "8"
-          # Fetch Amazon for FREE via Jina Reader (r.jina.ai) instead of Bright Data: Jina
-          # fetches from its own IPs, so no residential proxy / credits. Amazon-only switch --
-          # brightdata_browser routes only amazon.in origins to Jina; Blinkit/Zepto stay on
-          # Bright Data. Run KEYLESS: keyless is rate-limited (~20 req/min) but NOT token-
+          # Fetch Amazon via Jina Reader (r.jina.ai), without Scrapfly credits.
+          # browser_reader routes only amazon.in origins to Jina; Blinkit/Zepto use
+          # Scrapfly. Run KEYLESS: keyless is rate-limited (~20 req/min) but NOT token-
           # metered, so it never runs out. A free JINA_API_KEY is faster (500 rpm) but its
           # small token grant is burned by full-HTML pages within hours -> then 402; not worth
           # it here. MAX/concurrency kept modest to stay under the keyless rate limit;
@@ -144,9 +126,6 @@ jobs:
           # waited ~15 min (e.g. a 2% Amazon Pay card seen ~15 min late). Discovery still every 4h.
           AMAZON_RUN_INTERVAL_MIN: "0"
           AMAZON_DISCOVERY_INTERVAL_MIN: "240"
-          # Jina only -- never fall back to Bright Data for Amazon, so frequent scans can't
-          # burn BD credits (a Jina-CAPTCHA'd call is just retried next scan).
-          AMAZON_JINA_BD_FALLBACK: "0"
         run: |
           python check_amazon.py
         continue-on-error: true
@@ -180,8 +159,8 @@ jobs:
           # DELIVERY_BLOCK promise slot), ships_from=Amazon -> _prime_ok=True -> it alerts.
           # Jina resolves a DEFAULT India location, so the delivery promise is for that, not
           # 560035 specifically; a location-restricted offer could occasionally mismatch, but
-          # nationally-available base handsets are fine. Switch this step back to Bright Data
-          # only if you need strict 560035 accuracy.
+          # nationally-available base handsets are fine. Strict 560035 accuracy requires
+          # a location-aware browser session rather than Jina.
           AMAZON_USE_JINA: "1"
           JINA_CONCURRENCY: "2"
           # Free via Jina -> scan every dispatch (~5 min). A 10-min throttle + 5-min dispatch
@@ -189,9 +168,6 @@ jobs:
           # launch). Discovery still only every 4h.
           AMAZON_IPHONE_RUN_INTERVAL_MIN: "0"
           AMAZON_IPHONE_DISCOVERY_INTERVAL_MIN: "240"
-          # Jina only -- never fall back to Bright Data for Amazon, so frequent scans can't
-          # burn BD credits (a Jina-CAPTCHA'd call is just retried next scan).
-          AMAZON_JINA_BD_FALLBACK: "0"
         run: |
           python check_amazon_iphone.py
         continue-on-error: true
@@ -325,7 +301,7 @@ jobs:
           BLINKIT_LAT: ${{ secrets.BLINKIT_LAT }}
           BLINKIT_LON: ${{ secrets.BLINKIT_LON }}
           BLINKIT_AMAZON_MIN_DENOMINATION: "5000"  # only big cards (>=Rs.5000)
-          # Blinkit 403s the datacenter IP -> route through the Scraping Browser,
+          # Blinkit 403s the datacenter IP -> route through the Scrapfly browser,
           # throttled to once/120 min to conserve credits.
           BLINKIT_AMAZON_RUN_INTERVAL_MIN: "120"
         run: |
@@ -356,15 +332,8 @@ jobs:
           BLINKIT_IPHONE_COOLDOWN_HOURS: "12"
           BLINKIT_LAT: ${{ secrets.BLINKIT_LAT }}
           BLINKIT_LON: ${{ secrets.BLINKIT_LON }}
-          # Bright Data Scraping Browser (CDP/wss endpoint) -- required: Blinkit's iPhone
-          # search returns 403 to datacenter IPs and to bare API clients, but 200 from a
-          # real browser session. When unset, the script falls back to a direct request.
-          # Optional additional Scraping Browser endpoints -- rotated per run to spread
-          # credit/rate load (and multiply the free budget if they're separate accounts).
-          # Only actually hit the browser at most once per this many minutes (the workflow
-          # fires every 5 min); throttled to conserve the limited Scraping Browser credits.
-          # 120 = every 2h (safe on a single 5,000-credit account). Lower to 60 if you have
-          # two separate Bright Data accounts (the two WSS secrets ~= 10,000 credits).
+          # Batch searches in one Scrapfly residential browser session.
+          # Keep the existing two-hour throttle; credits are shared with other monitors.
           BLINKIT_RUN_INTERVAL_MIN: "120"
         run: |
           python check_blinkit_iphone.py
@@ -483,11 +452,11 @@ jobs:
           ALERT_COOLDOWN_HOURS: "24"
           ZEPTO_MIN_DISCOUNT: "1.0"
           # No denomination floor for Zepto: the higher denominations (>=Rs.5000) are hidden
-          # from the anonymous Bright Data session by Zepto's anti-bot gating, so alert on ANY
+          # from anonymous sessions by Zepto, so alert on ANY
           # discounted Amazon Pay card. (Per-card cooldown still prevents repeat spam.)
           ZEPTO_MIN_DENOMINATION: "0"
           # Zepto's BFF sits behind an AWS-WAF JS challenge that blocks bare API clients
-          # -> route through the Bright Data Scraping Browser (real Chrome, residential IP).
+          # -> execute the API fetch inside a Scrapfly residential browser.
           ZEPTO_RUN_INTERVAL_MIN: "120"
         run: |
           python check_zepto_amazon.py

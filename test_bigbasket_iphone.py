@@ -87,7 +87,7 @@ class BigBasketStockTests(unittest.TestCase):
             get.return_value.json.return_value = {"product": p}
             self.assertTrue(monitor.check_product("build", p["id"], "iphone")["in_stock"])
         direct_headers = get.call_args.kwargs["headers"]
-        with patch.object(monitor.brightdata_browser, "browser_fetch", return_value=[{
+        with patch.object(monitor.browser_reader, "browser_fetch", return_value=[{
             "status": 200, "text": json.dumps({"product": p}),
         }]) as fetch:
             infos = monitor._browser_check("build", {p["id"]: "iphone"})

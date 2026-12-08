@@ -5,8 +5,8 @@ BigBasket -- iPhone 15 / 16 / 17 base handset stock monitor (hyperlocal, fully a
 BigBasket is behind Akamai Bot Manager: every endpoint (homepage, listing-svc, the pd
 SSR json) now returns a 403 "Access Denied" to a plain server request -- even from a
 residential IP -- because Akamai fingerprints the request and demands its JS/`_abck`
-challenge be solved. So the monitor routes through the Bright Data Scraping Browser
-(brightdata_browser, same as Blinkit/Zepto): a real Chrome that clears the challenge.
+challenge be solved. Scrapfly provides anti-bot HTTP fetching and browser execution
+(browser_reader, same as Blinkit/Zepto).
 Per-location availability still comes from the `_bb_lat_long` cookie, which we seed into
 the browser context (browser_fetch set_cookies) before navigating. When no Scraping
 Browser is configured the code falls back to a direct request (which Akamai 403s -- only
@@ -43,7 +43,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from iphone_models import models_summary
-import brightdata_browser
+import browser_reader
 import scrapfly_reader
 
 try:
@@ -79,8 +79,8 @@ PINCODE = os.environ.get("BIGBASKET_PINCODE", "560035").strip()
 MODELS = [m.strip() for m in os.environ.get("BIGBASKET_MODELS", "15,16,17").split(",") if m.strip()]
 
 # Minimum minutes between actual Scraping Browser scrapes. The workflow fires every 5 min,
-# but each browser scrape spends Bright Data credits, so throttle to conserve them.
-# 0 = scrape on every trigger. Only applies when routing through Bright Data.
+# but each proxy scrape consumes credits, so throttle to conserve them.
+# 0 = scrape on every trigger. Only applies when using the proxy.
 RUN_INTERVAL_MIN = float(os.environ.get("BIGBASKET_RUN_INTERVAL_MIN", "0"))
 
 # BigBasket rate-limits the _next/data pd endpoint (HTTP 429) on bursts. Retry each pd a
@@ -373,7 +373,7 @@ def check_product(build_id: str, pid: str, slug: str) -> Optional[Dict[str, Any]
 
 def _parse_pd(pid: str, slug: str, data: Any) -> Optional[Dict[str, Any]]:
     """Extract the availability dict for `pid` from a pd SSR json payload (shared by the
-    direct and Bright Data paths). Returns None if the product node isn't a watched handset."""
+    direct and browser paths). Returns None if the product node isn't a watched handset."""
     p = _find_product(data, pid)
     if not p:
         print(f"[{get_ist_now()}] pd {pid} ({slug}): product node not found")
@@ -480,7 +480,7 @@ def _browser_discover() -> Tuple[Optional[str], Dict[str, str]]:
             "url": f"{LISTING_URL}?type=ps&slug={SEARCH_TERM}&page={page}",
             "headers": {"User-Agent": UA, **_api_headers(PRODUCT_PAGE)},
         })
-    resp = brightdata_browser.browser_fetch(HOME_URL, calls, set_cookies=_browser_cookies()) or []
+    resp = browser_reader.browser_fetch(HOME_URL, calls, set_cookies=_browser_cookies()) or []
 
     build_id = None
     if resp and resp[0].get("status") == 200:
@@ -508,7 +508,7 @@ def _browser_check(build_id: str, products: Dict[str, str]) -> List[Dict[str, An
                 f"?params={pid}&params={slug}"),
         "headers": {"User-Agent": UA, **_api_headers()},
     } for pid, slug in items]
-    resp = brightdata_browser.browser_fetch(HOME_URL, calls, set_cookies=_browser_cookies()) or []
+    resp = browser_reader.browser_fetch(HOME_URL, calls, set_cookies=_browser_cookies()) or []
 
     infos: List[Dict[str, Any]] = []
     for (pid, slug), r in zip(items, resp):
@@ -618,9 +618,9 @@ def _scrapfly_scan() -> Optional[List[Dict[str, Any]]]:
 
 def check_bigbasket_iphone():
     use_scrapfly = scrapfly_reader.is_enabled()
-    use_browser = (not use_scrapfly) and brightdata_browser.has_scraping_browser()
+    use_browser = (not use_scrapfly) and browser_reader.has_scraping_browser()
     source = ("Scrapfly (asp)" if use_scrapfly
-              else "Bright Data Scraping Browser" if use_browser else "direct request")
+              else "Scrapfly browser" if use_browser else "direct request")
     print("=" * 60)
     print(f"BigBasket iPhone monitor -- {get_ist_now()}")
     print(f"Location: lat={LAT}, lon={LON} (pin {PINCODE})   Models: {', '.join(MODELS)}")

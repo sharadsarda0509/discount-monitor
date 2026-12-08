@@ -41,7 +41,7 @@ except ImportError:
     print("Error: pip install -r requirements.txt")
     sys.exit(1)
 
-import brightdata_browser
+import browser_reader
 
 IST = timezone(timedelta(hours=5, minutes=30))
 COOLDOWN_HOURS = float(os.environ.get(
@@ -85,8 +85,7 @@ COORDS = _coords()
 
 MODELS = [m.strip() for m in os.environ.get("BLINKIT_MODELS", "15,16,17").split(",") if m.strip()]
 
-# Minimum minutes between actual Scraping Browser scrapes. The workflow fires every 5 min,
-# but each browser scrape spends Bright Data credits, so throttle to conserve them.
+# Minimum minutes between Scrapfly browser scrapes to conserve credits.
 # 0 = scrape on every trigger (only sensible in direct mode). Ignored in direct mode.
 RUN_INTERVAL_MIN = float(os.environ.get("BLINKIT_RUN_INTERVAL_MIN", "0"))
 
@@ -167,7 +166,7 @@ def _recently_scraped() -> bool:
         elapsed_min = (get_ist_now() - last_time).total_seconds() / 60
         if elapsed_min < RUN_INTERVAL_MIN:
             print(f"[{get_ist_now()}] Throttled: last scrape {elapsed_min:.0f}m ago "
-                  f"(< {RUN_INTERVAL_MIN:.0f}m) -- skipping to save Scraping Browser credits")
+                  f"(< {RUN_INTERVAL_MIN:.0f}m) -- skipping to save Scrapfly credits")
             return True
         return False
     except Exception:
@@ -218,13 +217,13 @@ def search_snippets(query: str, lat: str, lon: str) -> List[Dict[str, Any]]:
 def collect_snippets(coords, queries) -> Dict[str, Dict[str, List[Dict[str, Any]]]]:
     """Return {store: {query: snippets}} for every (coord, query).
 
-    When BRIGHTDATA_BROWSER_WSS is set, all searches run in ONE Bright Data Scraping
-    Browser session (real Chrome on a residential IP) -- required because Blinkit's
+    With Scrapfly configured, all searches run in ONE residential browser session
+    -- required because Blinkit's
     iPhone search returns 403 to bare API clients and to datacenter IPs, but 200 from a
     genuine browser session. Otherwise falls back to direct curl_cffi requests.
     """
     out: Dict[str, Dict[str, List[Dict[str, Any]]]] = {}
-    if brightdata_browser.is_configured():
+    if browser_reader.is_configured():
         specs, index = [], []
         for lat, lon, store in coords:
             for q in queries:
@@ -232,17 +231,20 @@ def collect_snippets(coords, queries) -> Dict[str, Dict[str, List[Dict[str, Any]
                               "headers": _search_headers(q, lat, lon),
                               "body": json.dumps(_SEARCH_BODY)})
                 index.append((store, q))
-        resp = brightdata_browser.browser_fetch("https://blinkit.com/", specs) or []
+        resp = browser_reader.browser_fetch("https://blinkit.com/", specs) or []
+        if len(resp) != len(index):
+            raise RuntimeError("Blinkit browser search did not return every response")
         for (store, q), r in zip(index, resp):
             snippets: List[Dict[str, Any]] = []
             if r and r.get("status") == 200:
-                try:
-                    snippets = _snippets_from_json(json.loads(r.get("text") or "{}"))
-                except ValueError:
-                    pass
+                data = json.loads(r["text"])
+                if (not isinstance(data, dict) or not isinstance(data.get("response"), dict)
+                        or not isinstance(data["response"].get("snippets"), list)):
+                    raise ValueError("Blinkit search response is missing its product snippets")
+                snippets = _snippets_from_json(data)
             else:
-                print(f"[{get_ist_now()}] browser search '{q}' @ {store}: "
-                      f"HTTP {r.get('status') if r else 'n/a'}")
+                status = r.get("status") if r else "n/a"
+                raise RuntimeError(f"Blinkit browser search '{q}' @ {store} failed (HTTP {status})")
             out.setdefault(store, {})[q] = snippets
     else:
         for lat, lon, store in coords:
@@ -334,19 +336,19 @@ def send_alert(items: List[Dict[str, Any]]) -> bool:
 
 
 def check_blinkit_iphone():
-    use_browser = brightdata_browser.is_configured()
+    use_browser = browser_reader.is_configured()
     print("=" * 60)
     print(f"Blinkit iPhone monitor -- {get_ist_now()}")
     print(f"Stores: {', '.join(c[2] for c in COORDS)}   Models: {', '.join(MODELS)}")
-    print(f"Source: {'Bright Data Scraping Browser' if use_browser else 'direct'}")
+    print(f"Source: {'Scrapfly browser' if use_browser else 'direct'}")
     print("=" * 60)
 
     if use_browser and _recently_scraped():
         return False
 
-    snippets_by_store = collect_snippets(COORDS, SEARCH_QUERIES)
     if use_browser:
         _mark_scraped()
+    snippets_by_store = collect_snippets(COORDS, SEARCH_QUERIES)
 
     in_stock: List[Dict[str, Any]] = []
     in_stock_keys = set()

@@ -16,6 +16,7 @@ fetch(url, ...) returns {status, text, cost}: `status` is the UPSTREAM HTTP stat
 """
 
 import os
+import base64
 import re
 import random
 from typing import Any, Dict, List, Optional
@@ -56,12 +57,17 @@ def is_enabled() -> bool:
     return bool(_keys())
 
 
-def _one(key: str, url: str, render_js: bool, cookies, method, body, headers, country):
+def _one(key: str, url: str, render_js: bool, cookies, method, body, headers, country,
+         js=None, timeout_ms=None):
     params: List[tuple] = [
         ("key", key), ("url", url), ("asp", "true"),
         ("render_js", "true" if render_js else "false"),
         ("country", country or _COUNTRY),
     ]
+    if js is not None:
+        params.append(("js", base64.urlsafe_b64encode(js.encode()).decode()))
+    if timeout_ms is not None:
+        params.extend([("timeout", timeout_ms), ("retry", "false")])
     if method and method.upper() != "GET":
         params.append(("method", method.upper()))
         if body is not None:
@@ -80,7 +86,8 @@ def fetch(url: str, render_js: bool = False,
           cookies: Optional[Dict[str, str]] = None,
           method: str = "GET", body: Optional[str] = None,
           headers: Optional[Dict[str, str]] = None,
-          country: Optional[str] = None) -> Dict[str, Any]:
+          country: Optional[str] = None, js: Optional[str] = None,
+          timeout_ms: Optional[int] = None) -> Dict[str, Any]:
     """One Scrapfly scrape, cycling across configured keys. Returns {status, text, cost}:
     `status` is the TARGET's HTTP status (0 => every key errored). `asp` is always on.
     A key that is out of credits / throttled is skipped; any key that reaches the target
@@ -92,14 +99,22 @@ def fetch(url: str, render_js: bool = False,
     last = {"status": 0, "text": "", "cost": 0}
     for i, key in enumerate(keys):
         try:
-            r, j = _one(key, url, render_js, cookies, method, body, headers, country)
-        except Exception as e:
-            last = {"status": 0, "text": str(e), "cost": 0}
+            r, j = _one(key, url, render_js, cookies, method, body, headers, country,
+                        js, timeout_ms)
+        except (requests.RequestException, ValueError) as error:
+            print(f"[scrapfly] key #{i + 1} request failed ({type(error).__name__})")
+            last = {"status": 0, "text": "", "cost": 0}
             continue
         res = j.get("result") or {}
         cost = ((j.get("context") or {}).get("cost") or {}).get("total") or res.get("cost") or 0
         if r.status_code == 200:
-            return {"status": res.get("status_code") or 0, "text": res.get("content") or "", "cost": cost}
+            result = {"status": res.get("status_code") or 0,
+                      "text": res.get("content") or "", "cost": cost}
+            if js is not None:
+                result["js_result"] = (res.get("browser_data") or {}).get(
+                    "javascript_evaluation_result",
+                )
+            return result
         err = res.get("error") or j.get("message") or f"scrapfly HTTP {r.status_code}"
         account_spent = r.status_code in _ACCOUNT_STATUSES or bool(_ACCOUNT_ERR_RE.search(str(err)))
         print(f"[scrapfly] key #{i + 1} {url[:50]} -> {err}"

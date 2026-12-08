@@ -10,8 +10,8 @@ for the base line, is_pro_handset for the Pro line).
 Optimised exactly like check_amazon.py (the gift-card monitor):
   * Discovery: pull base-handset ASINs from the search listing (one per model) each run,
     throttled (DISCOVERY_INTERVAL_MIN) and cached so cheap scans reuse the last set.
-  * Stock: batch every discovered ASIN's product page into ONE Bright Data Scraping
-    Browser session (residential IP, real Chrome -> no CAPTCHA, minimal credits) and read
+  * Stock: batch every discovered ASIN's product page into ONE Scrapfly
+    browser session (residential IP) and read
     availability straight from the server-rendered `#availability` block.
   * Scan throttle (RUN_INTERVAL_MIN) + alert cooldown (COOLDOWN_HOURS) keep credits/noise low.
 Amazon CAPTCHAs the GitHub Actions datacenter IP, so on CI the browser path is required;
@@ -52,7 +52,7 @@ try:
 except ImportError:
     BeautifulSoup = None
 
-import brightdata_browser
+import browser_reader
 import jina_reader
 from iphone_models import is_base_handset, is_pro_handset, models_summary
 
@@ -306,7 +306,7 @@ def discover_asins_via_browser(max_n: int, attempts: int = 3) -> List[str]:
     the whole session/IP -- so retry across fresh sessions and take the first with results."""
     for i in range(max(1, attempts)):
         calls = [{"url": u, "method": "GET"} for u in _SEARCH_URLS]
-        resp = brightdata_browser.browser_fetch("https://www.amazon.in/", calls) or []
+        resp = browser_reader.browser_fetch("https://www.amazon.in/", calls) or []
         found: List[str] = []
         for u, r in zip(_SEARCH_URLS, resp):
             if r and r.get("status") == 200:
@@ -359,7 +359,7 @@ def _fetch_pages(asins: List[str], use_browser: bool) -> Dict[str, str]:
         }
         prod_calls = [{"url": f"https://www.amazon.in/dp/{a}", "method": "GET",
                        "credentials": "include"} for a in asins]
-        resp = brightdata_browser.browser_fetch("https://www.amazon.in/", [loc_call] + prod_calls) or []
+        resp = browser_reader.browser_fetch("https://www.amazon.in/", [loc_call] + prod_calls) or []
         for asin, r in zip(asins, resp[1:]):  # resp[0] is the address-change result
             if r and r.get("status") == 200:
                 pages[asin] = r.get("text") or ""
@@ -539,11 +539,11 @@ def send_alert(items: List[Dict[str, Any]]) -> bool:
 
 
 def check_amazon_iphone():
-    use_browser = brightdata_browser.is_configured()
+    use_browser = browser_reader.is_configured()
     print("=" * 60)
     print(f"Amazon iPhone stock monitor -- {get_ist_now()}")
     src_label = ("Jina Reader (r.jina.ai)" if jina_reader.is_enabled()
-                 else ("Bright Data Scraping Browser" if use_browser else "direct"))
+                 else ("Scrapfly browser" if use_browser else "direct"))
     print(f"Models: {', '.join(MODELS)}   Prime-only: {REQUIRE_PRIME} (pin {PINCODE})   "
           f"Source: {src_label}")
     print("=" * 60)

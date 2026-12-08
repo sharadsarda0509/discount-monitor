@@ -2,15 +2,15 @@
 """Free Amazon fetch via Jina AI Reader (https://r.jina.ai/<url>).
 
 Jina fetches the target from ITS OWN IPs, so it works from a datacenter/CI IP
-without any residential proxy or Bright Data credits. Verified working for
+without any residential proxy credits. Verified working for
 Amazon.in product/search pages; Blinkit and Zepto still 403 through Jina (their
 AWS-WAF/CloudFront blocks Jina's IPs too), so this is deliberately Amazon-only --
-brightdata_browser only routes amazon.in origins here.
+browser_reader only routes amazon.in origins here.
 
 Switch: AMAZON_USE_JINA=1 turns it on. Optional JINA_API_KEY (free from jina.ai)
 raises the keyless ~20 req/min rate limit so frequency/AMAZON_*_MAX can go higher.
 
-fetch(calls) mirrors brightdata_browser.browser_fetch's return contract --
+fetch(calls) mirrors browser_reader.browser_fetch's return contract --
 [{status, text}] aligned 1:1 with `calls` -- so callers stay unchanged.
 """
 
@@ -36,7 +36,7 @@ _RETRIES = int(os.environ.get("JINA_RETRIES", 2))
 
 # Amazon serves a bot-check/CAPTCHA page (HTTP 200) to Jina's shared IPs sometimes.
 # Detect it so _one() can retry (keyless Jina rotates IPs per request) and, failing that,
-# report it as a failure so the caller can fall back to Bright Data.
+# report it as a failed scan, not an empty product page.
 _CAPTCHA_RE = re.compile(r"validateCaptcha|Enter the characters you see|Robot Check|"
                          r"not a robot|automated access to Amazon", re.I)
 
@@ -89,7 +89,7 @@ def _one(call: Dict[str, Any]) -> Dict[str, Any]:
                 if attempt < _RETRIES:
                     time.sleep(3 * (attempt + 1))
                     continue
-                break  # exhausted -> report failed so the caller falls back to Bright Data
+                break  # exhausted -> report failed
             return {"status": 200, "text": r.text}
         last = r.status_code
         # 402 = key token balance exhausted -> retry the SAME url keyless (free).
@@ -101,7 +101,7 @@ def _one(call: Dict[str, Any]) -> Dict[str, Any]:
             time.sleep(3 * (attempt + 1))
             continue
         break
-    # non-200 (or unresolved CAPTCHA -> status 0) -> caller can fall back to Bright Data
+    # Non-200 or unresolved CAPTCHA is a failed fetch, not product data.
     return {"status": last, "text": captcha_text}
 
 

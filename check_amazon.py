@@ -47,13 +47,13 @@ try:
 except ImportError:
     BeautifulSoup = None
 
-import brightdata_browser
+import browser_reader
 import jina_reader
 
 IST = timezone(timedelta(hours=5, minutes=30))
 COOLDOWN_HOURS = int(os.environ.get('ALERT_COOLDOWN_HOURS', 12))
 # Once a discount is found + alerted, skip scanning entirely for this many hours -- no repeat
-# alerts for the same promo, and no Bright Data credits burned re-checking a known live deal.
+# alerts for the same promo, and no proxy credits spent re-checking a known live deal.
 FOUND_COOLDOWN_HOURS = float(os.environ.get('AMAZON_FOUND_COOLDOWN_HOURS', 24))
 STATE_DIR = Path('.alert_state')
 STATE_FILE = STATE_DIR / 'last_alert.json'
@@ -147,7 +147,7 @@ def record_alert(alert_type: str):
 def _found_recently() -> bool:
     """True if an Amazon discount was already found + alerted within FOUND_COOLDOWN_HOURS.
     Once a promo is found we skip scanning entirely for a day: no repeat alerts, and no
-    Bright Data credits spent re-checking the same live discount."""
+    proxy credits spent re-checking the same live discount."""
     if FOUND_COOLDOWN_HOURS <= 0:
         return False
     try:
@@ -290,7 +290,7 @@ def discover_asins_via_browser(max_n: int, attempts: int = 4) -> List[str]:
     within one session is useless. Each browser_fetch() opens a fresh session (a new
     residential IP), so we retry across sessions and take the first that returns results."""
     for i in range(max(1, attempts)):
-        resp = brightdata_browser.browser_fetch(
+        resp = browser_reader.browser_fetch(
             "https://www.amazon.in/", [{"url": SEARCH_URL, "method": "GET"}]) or []
         first = resp[0] if resp else None
         if first and first.get("status") == 200:
@@ -358,7 +358,7 @@ def _fetch_pages(asins: List[str], use_browser: bool) -> Dict[str, str]:
         return pages
     if use_browser:
         calls = [{"url": f"https://www.amazon.in/dp/{a}", "method": "GET"} for a in asins]
-        resp = brightdata_browser.browser_fetch("https://www.amazon.in/", calls) or []
+        resp = browser_reader.browser_fetch("https://www.amazon.in/", calls) or []
         for asin, r in zip(asins, resp):
             if r and r.get("status") == 200:
                 pages[asin] = r.get("text") or ""
@@ -469,13 +469,13 @@ def check_amazon():
     if _recently_ran():
         return False
 
-    use_browser = brightdata_browser.is_configured()
+    use_browser = browser_reader.is_configured()
     if _discovery_due():
         if use_browser:
             # Amazon CAPTCHAs the datacenter IP -> discover via the residential Scraping Browser
             # (or Jina Reader when AMAZON_USE_JINA is set).
             discovered = discover_asins_via_browser(AMAZON_GC_MAX)
-            src = "Jina Reader (r.jina.ai)" if jina_reader.is_enabled() else "Bright Data Scraping Browser"
+            src = "Jina Reader (r.jina.ai)" if jina_reader.is_enabled() else "Scrapfly browser"
         else:
             discovered = discover_asins(AMAZON_GC_MAX)  # direct (residential/local)
             src = "direct"

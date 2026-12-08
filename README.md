@@ -116,6 +116,18 @@ schedule:
 
 ## 🔍 Monitoring & Logs
 
+### Zepto and Blinkit proxy
+
+Zepto and Blinkit use Scrapfly's India-region browser execution, with
+`SCRAPFLY_KEY` and optional numbered secrets (`SCRAPFLY_KEY_2`, etc.). Requests
+run inside the browser so site cookies and cross-origin API calls share a session.
+Bright Data credentials are no longer used. Amazon continues to use Jina Reader.
+
+The workflow keeps the existing two-hour scan intervals for Zepto and Blinkit.
+Failed proxy attempts also count toward this throttle to protect the credit budget,
+but fail the monitor step instead of reporting an empty or out-of-stock result.
+The workflow continues its other monitors when an individual step fails.
+
 ### BigBasket stock alerts
 
 `check_bigbasket_iphone.py` monitors base iPhone 15/16/17 handsets at

@@ -39,11 +39,11 @@ except ImportError:
         print("Error: pip install -r requirements.txt")
         sys.exit(1)
 
-import brightdata_browser
+import browser_reader
 
 IST = timezone(timedelta(hours=5, minutes=30))
 COOLDOWN_HOURS = float(os.environ.get("ZEPTO_COOLDOWN_HOURS", os.environ.get("ALERT_COOLDOWN_HOURS", 24)))
-# Only hit the Scraping Browser at most once per this many minutes (credit conservation).
+# Only hit the Scrapfly browser at most once per this many minutes (credit conservation).
 RUN_INTERVAL_MIN = float(os.environ.get("ZEPTO_RUN_INTERVAL_MIN", 0))
 STATE_DIR = Path(".alert_state")
 STATE_FILE = STATE_DIR / "last_alert.json"
@@ -131,7 +131,7 @@ def _recently_scraped() -> bool:
         elapsed_min = (get_ist_now() - last_time).total_seconds() / 60
         if elapsed_min < RUN_INTERVAL_MIN:
             print(f"[{get_ist_now()}] Throttled: last scrape {elapsed_min:.0f}m ago "
-                  f"(< {RUN_INTERVAL_MIN:.0f}m) -- skipping to save Scraping Browser credits")
+                  f"(< {RUN_INTERVAL_MIN:.0f}m) -- skipping to save Scrapfly credits")
             return True
         return False
     except Exception:
@@ -234,27 +234,34 @@ def search_products(session: Dict[str, str]) -> List[Dict[str, Any]]:
 
     # Zepto's BFF now sits behind an AWS-WAF JS challenge that a bare API client can't
     # solve (returns HTTP 202 + a challenge page instead of JSON). Route through the
-    # Scraping Browser: navigating zepto.com in a real Chrome mints the aws-waf-token
+    # Scrapfly browser: navigating zepto.com mints the aws-waf-token
     # cookie, then the same-session fetch to the bff-gateway host (cross-origin, so
     # credentials:"include" to carry the cookie) succeeds.
-    if brightdata_browser.is_configured():
+    if browser_reader.is_configured():
         call = {"url": f"{API_BASE}{SEARCH_PATH}", "method": "POST",
                 "headers": headers, "body": body_str, "credentials": "include"}
-        resp = brightdata_browser.browser_fetch(
+        resp = browser_reader.browser_fetch(
             "https://www.zepto.com/", [call], wait_cookie="aws-waf-token") or []
         if not resp or resp[0].get("status") != 200:
-            print(f"[{get_ist_now()}] browser search: HTTP {resp[0].get('status') if resp else 'n/a'}")
-            return []
-        try:
-            data = json.loads(resp[0].get("text") or "{}")
-        except ValueError:
-            return []
+            status = resp[0].get("status") if resp else "n/a"
+            raise RuntimeError(f"Zepto browser search failed (HTTP {status}); availability unknown")
+        data = json.loads(resp[0]["text"])
     else:
         r = _SESSION.post(
             f"{API_BASE}{SEARCH_PATH}", headers=headers, data=body_str, timeout=30,
         )
+        if r.status_code != 200:
+            raise RuntimeError(f"Zepto direct search failed (HTTP {r.status_code}); availability unknown")
         r.raise_for_status()
         data = r.json()
+
+    if not isinstance(data, dict) or not isinstance(data.get("layout"), list):
+        raise ValueError("Zepto search response is missing its product layout")
+    if any(not isinstance(widget, dict) for widget in data["layout"]):
+        raise ValueError("Zepto search returned an invalid layout")
+    if any(str(widget.get("widgetId", "")).startswith("UPDATE_APP_VERSION")
+           for widget in data["layout"]):
+        raise ValueError("Zepto rejected the search client version; availability unknown")
 
     products: List[Dict[str, Any]] = []
     seen: set = set()
@@ -341,11 +348,11 @@ def send_email_alert(matches: List[Dict[str, Any]]) -> bool:
 
 
 def check_zepto_amazon():
-    use_browser = brightdata_browser.is_configured()
+    use_browser = browser_reader.is_configured()
     print("=" * 60)
     print(f"Zepto Amazon Pay Gift Card Monitor -- {get_ist_now()}")
     print(f"Min discount: {MIN_DISCOUNT_PCT}%  |  Min denom: >=Rs.{MIN_DENOMINATION:.0f}  |  Store: 560035   "
-          f"Source: {'Bright Data Scraping Browser' if use_browser else 'direct'}")
+          f"Source: {'Scrapfly browser' if use_browser else 'direct'}")
     print("=" * 60)
 
     if use_browser and _recently_scraped():
@@ -354,13 +361,10 @@ def check_zepto_amazon():
     session = _make_session()
     print(f"[{get_ist_now()}] Session: id={session['session_id'][:8]}...  device={session['device_id'][:8]}...")
 
-    try:
-        products = search_products(session)
-    except Exception as e:
-        print(f"[{get_ist_now()}] Search failed: {e}")
-        return False
+    # Count attempted paid scans too, so failures cannot drain the proxy budget.
     if use_browser:
         _mark_scraped()
+    products = search_products(session)
 
     if not products:
         print(f"[{get_ist_now()}] No Amazon Pay products found in results")
